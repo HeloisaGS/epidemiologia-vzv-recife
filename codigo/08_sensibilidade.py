@@ -7,6 +7,11 @@ from scipy.special import gammaln
 from scipy.stats import chi2
 import matplotlib.pyplot as plt
 
+# Parâmetros do modelo: editar em parametros.py
+# (aqui R0 e a escala de contatos variam por cenário, então usamos as funções)
+from parametros import (K, age, mu, sigma, gamma, rho, eps, N, B, A,
+                        matriz_contatos, calcula_beta)
+
 # ================= Dados (igual ao 07) =================
 hz = pd.read_csv("dados/tratados/internacoes_hz_residentes_recife.csv")
 pop = pd.read_csv("dados/tratados/populacao_recife_faixas_2009_2025.csv", index_col="ano")
@@ -20,22 +25,9 @@ P = pd.DataFrame({"0-39": pop["0-19"] + pop["20-39"], "40-59": pop["40-59"],
                   "60+": pop["60-79"] + pop["80+"]}).loc[anos][GR].values.astype(float)
 
 # ================= Modelo (parametrizado por R0 e padrão de contatos) =================
-K = 20; da = 5.0
-age = np.arange(K) * da + da / 2
-a_rate = 1 / da
-mu = 6e-5 * np.exp(0.095 * age)
-sigma, gamma, rho, eps = 365 / 14, 365 / 7, 365 / 21, 1e-7
-N = np.zeros(K); N[0] = 1 / (a_rate + mu[0])
-for k in range(1, K):
-    N[k] = N[k-1] * a_rate / ((a_rate + mu[k]) if k < K - 1 else mu[k])
-N /= N.sum()
-B = (mu * N).sum()
-out = a_rate * np.ones(K); out[-1] = 0
-A = -np.diag(out) + np.diag(out[:-1], -1)
-
 def equilibrio_varicela(R0, ell):
-    C = np.exp(-np.abs(age[:, None] - age[None, :]) / ell)
-    beta = R0 * gamma / np.max(np.abs(np.linalg.eigvals(C * (N[:, None] / N[None, :]))))
+    C = matriz_contatos(ell)
+    beta = calcula_beta(R0, C)
     def f(t, y):
         S, E, I = y.reshape(3, K)
         inf = beta * (C @ (I / N + eps)) * S

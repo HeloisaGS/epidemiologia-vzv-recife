@@ -1,4 +1,5 @@
 import os
+import json
 import numpy as np
 import pandas as pd
 from scipy.integrate import solve_ivp
@@ -7,7 +8,10 @@ from scipy.special import gammaln
 from scipy.stats import chi2
 import matplotlib.pyplot as plt
 
-rng = np.random.default_rng(42)
+# Parâmetros do modelo: editar em parametros.py
+from parametros import (K, age, mu, sigma, gamma, rho, eps, N, B, A, C, beta, SEED)
+
+rng = np.random.default_rng(SEED)
 
 # ================= 1. Dados observados =================
 hz = pd.read_csv("dados/tratados/internacoes_hz_residentes_recife.csv")
@@ -28,22 +32,6 @@ P = popg[GR].values.astype(float)
 print("Total de internações usadas:", int(obs.sum()))
 
 # ================= 2. Parte do modelo que não depende de alpha =================
-K = 20; da = 5.0
-age = np.arange(K) * da + da / 2
-a_rate = 1 / da
-mu = 6e-5 * np.exp(0.095 * age)
-sigma, gamma, rho, eps, R0_alvo = 365 / 14, 365 / 7, 365 / 21, 1e-7, 6.0
-
-N = np.zeros(K); N[0] = 1 / (a_rate + mu[0])
-for k in range(1, K):
-    N[k] = N[k-1] * a_rate / ((a_rate + mu[k]) if k < K - 1 else mu[k])
-N /= N.sum()
-B = (mu * N).sum()
-C = np.exp(-np.abs(age[:, None] - age[None, :]) / 8.0)
-beta = R0_alvo * gamma / np.max(np.abs(np.linalg.eigvals(C * (N[:, None] / N[None, :]))))
-out = a_rate * np.ones(K); out[-1] = 0
-A = -np.diag(out) + np.diag(out[:-1], -1)      # operador de envelhecimento
-
 def varicela(t, y):
     S, E, I = y.reshape(3, K)
     lam = beta * C @ (I / N + eps)
@@ -92,6 +80,11 @@ for b0 in [0.0, 0.02, 0.04]:                       # várias partidas, evita mí
 th = best.x
 print(f"\nAjuste (2009-2019): a_h(50 anos) = {np.exp(th[0]):.3e} /ano | b = {th[1]:.4f} /ano")
 print("NLL:", round(best.fun, 3), "| convergiu:", best.success)
+
+# salva a calibração para o 09 ler automaticamente
+with open("dados/tratados/parametros_calibrados.json", "w") as f:
+    json.dump({"log_ah": float(th[0]), "b": float(th[1])}, f)
+print("Calibração salva em dados/tratados/parametros_calibrados.json")
 
 # incerteza: Hessiana numérica -> covariância
 def hess(f, x, h=1e-3):

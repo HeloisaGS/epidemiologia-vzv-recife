@@ -1,29 +1,22 @@
 import os
+import json
 import numpy as np
 import pandas as pd
 from scipy.integrate import solve_ivp
 import matplotlib.pyplot as plt
 
-# ================= Parâmetros calibrados (do 07_calibracao.py) =================
-# ATENÇÃO: atualize se rodar a calibração de novo
-LOG_AH, B_IDADE = np.log(1.143e-5), 0.0204
+# Parâmetros do modelo e dos cenários: editar em parametros.py
+from parametros import (K, age, a_rate, mu, sigma, gamma, rho, eps, R0, N, B, A, C, beta,
+                        EFICACIA, COBERTURA, COBERTURA_BRUTA, ANO_MULT, MULT_1, MULT_2,
+                        KAPPA_MOD, KAPPA_FORTE)
 
-# ================= Vacinação =================
-ANO_INICIO = 2013
-# Cobertura em Recife (SI-PNI/TabNet), em fração. 2013-2017: tetraviral; 2020-2022: varicela.
-REAL = {2013: 0.2145, 2014: 0.9490, 2015: 0.7221, 2016: 0.6466, 2017: 0.3338,
-        2020: 0.6567, 2021: 0.6293, 2022: 0.6538}
-# 2018-2019 NÃO têm cobertura de varicela nas duas séries -> HIPÓTESE (valor de 2020-2022)
-HIP_1819 = 0.65
-HIP_FUTURO = 0.65                                        # 2023 em diante: hipótese
-COBERTURA = dict(REAL)
-COBERTURA.update({2018: HIP_1819, 2019: HIP_1819})
-COBERTURA.update({a: HIP_FUTURO for a in range(2023, 2061)})
-# Variante "só os registros brutos": 2018-2019 com o que a tetraviral mostra (~4%)
-COBERTURA_BRUTA = dict(COBERTURA)
-COBERTURA_BRUTA.update({2018: 0.0344, 2019: 0.0411})
-
-EFICACIA = 0.80                                          # proteção da vacina (confirmar na literatura)
+# Calibração: vem do 07_calibracao.py (arquivo salvo automaticamente)
+try:
+    with open("dados/tratados/parametros_calibrados.json") as f:
+        _cal = json.load(f)
+except FileNotFoundError:
+    raise SystemExit("Rode antes o 07_calibracao.py (ele gera dados/tratados/parametros_calibrados.json).")
+LOG_AH, B_IDADE = _cal["log_ah"], _cal["b"]
 
 # ================= Dados observados =================
 hz = pd.read_csv("dados/tratados/internacoes_hz_residentes_recife.csv")
@@ -36,20 +29,6 @@ P = pd.DataFrame({"0-39": pop["0-19"] + pop["20-39"], "40-59": pop["40-59"],
                   "60+": pop["60-79"] + pop["80+"]}).loc[anos_obs][GR].values.astype(float)
 
 # ================= Modelo =================
-K = 20; da = 5.0
-age = np.arange(K) * da + da / 2
-a_rate = 1 / da
-mu = 6e-5 * np.exp(0.095 * age)
-sigma, gamma, rho, eps, R0 = 365 / 14, 365 / 7, 365 / 21, 1e-7, 6.0
-N = np.zeros(K); N[0] = 1 / (a_rate + mu[0])
-for k in range(1, K):
-    N[k] = N[k-1] * a_rate / ((a_rate + mu[k]) if k < K - 1 else mu[k])
-N /= N.sum()
-B = (mu * N).sum()
-C = np.exp(-np.abs(age[:, None] - age[None, :]) / 8.0)
-beta = R0 * gamma / np.max(np.abs(np.linalg.eigvals(C * (N[:, None] / N[None, :]))))
-out = a_rate * np.ones(K); out[-1] = 0
-A = -np.diag(out) + np.diag(out[:-1], -1)
 alpha0 = np.exp(LOG_AH + B_IDADE * (age - 50))
 GRUPOS = [(0, 40), (40, 60), (60, 200)]
 mask_g = [(age >= lo) & (age < hi) for lo, hi in GRUPOS]
@@ -62,7 +41,7 @@ def rhs(t, y, cob, k_boost, mult_pos, lam_ref, ano0):
     ano = ano0 + t
     c = cob.get(int(np.floor(ano)), 0.0)
     lam = foi(I)
-    alpha = alpha0 * (mult_pos if ano >= 2020 else 1.0) \
+    alpha = alpha0 * (mult_pos if ano >= ANO_MULT else 1.0) \
             * (1 + k_boost * lam_ref) / (1 + k_boost * lam)   # reforço exógeno (Hope-Simpson)
     inf = lam * S
     dS = A @ S - inf - mu * S;                 dS[0] += B * (1 - c * EFICACIA)
@@ -98,19 +77,25 @@ SEM_VAC = {}
 print("Força de infecção pré-vacina (por ano): 0-5 anos %.2f | 20-25 anos %.3f | 60-65 anos %.3f"
       % (lam_ref[0], lam_ref[4], lam_ref[12]))
 
-# ================= Cenários =================
+# ================= Cenários (valores vêm de parametros.py) =================
+def _v(x): return f"{x:g}".replace(".", ",")
+N_SEM, N_VAC0 = "Sem vacinação", "Vacinação, sem reforço (k=0)"
+N_BRUTO = "Vacinação, registros brutos (k=0)"
+N_MOD = f"Vacinação, reforço moderado (k={_v(KAPPA_MOD)})"
+N_FORTE = f"Vacinação, reforço forte (k={_v(KAPPA_FORTE)})"
+N_R1 = f"Reativação x{_v(MULT_1)} a partir de {ANO_MULT}"
+N_R2 = f"Reativação x{_v(MULT_2)} a partir de {ANO_MULT}"
 cen = {
- "Sem vacinação":                        dict(cob=SEM_VAC),
- "Vacinação, sem reforço (k=0)":         dict(cob=COBERTURA, k_boost=0.0),
- "Vacinação, registros brutos (k=0)":    dict(cob=COBERTURA_BRUTA, k_boost=0.0),
- "Vacinação, reforço moderado (k=20)":   dict(cob=COBERTURA, k_boost=20.0),
- "Vacinação, reforço forte (k=100)":     dict(cob=COBERTURA, k_boost=100.0),
- "Reativação x1,3 a partir de 2020":     dict(cob=SEM_VAC, mult_pos=1.3),
- "Reativação x1,6 a partir de 2020":     dict(cob=SEM_VAC, mult_pos=1.6),
+ N_SEM:   dict(cob=SEM_VAC),
+ N_VAC0:  dict(cob=COBERTURA, k_boost=0.0),
+ N_BRUTO: dict(cob=COBERTURA_BRUTA, k_boost=0.0),
+ N_MOD:   dict(cob=COBERTURA, k_boost=KAPPA_MOD),
+ N_FORTE: dict(cob=COBERTURA, k_boost=KAPPA_FORTE),
+ N_R1:    dict(cob=SEM_VAC, mult_pos=MULT_1),
+ N_R2:    dict(cob=SEM_VAC, mult_pos=MULT_2),
 }
 res = {n: roda(**kw)[0] for n, kw in cen.items()}
-CEN_REFORCO = ["Vacinação, sem reforço (k=0)", "Vacinação, reforço moderado (k=20)",
-               "Vacinação, reforço forte (k=100)"]
+CEN_REFORCO = [N_VAC0, N_MOD, N_FORTE]
 
 # comparação com observado (2009-2025): esperado = taxa por grupo x população do Recife
 n_obs = len(anos_obs)
@@ -121,12 +106,12 @@ for n, tx in res.items():
           f"(obs {obs_tot[anos_obs>=2020].sum():.0f})")
 
 # efeito da vacinação sobre o HZ ao longo do tempo, relativo ao cenário sem vacinação
-base = res["Sem vacinação"]
+base = res[N_SEM]
 print("\nHZ no grupo 60+ relativo ao cenário sem vacinação:")
 for n in CEN_REFORCO:
     r = res[n][:, 2] / base[:, 2]
     print(f"  {n:38s} 2025: {r[2025-2009]:.3f} | 2040: {r[2040-2009]:.3f} | 2059: {r[-1]:.3f}")
-r0 = res["Vacinação, sem reforço (k=0)"][:, 0] / base[:, 0]
+r0 = res[N_VAC0][:, 0] / base[:, 0]
 print("HZ no grupo 0-39 relativo ao cenário sem vacinação (k=0): 2025: %.3f | 2059: %.3f"
       % (r0[2025-2009], r0[-1]))
 
@@ -134,7 +119,7 @@ print("HZ no grupo 0-39 relativo ao cenário sem vacinação (k=0): 2025: %.3f |
 os.makedirs("figuras", exist_ok=True)
 fig, ax = plt.subplots(1, 2, figsize=(14, 4.8))
 ax[0].plot(anos_obs, obs_tot, "ko-", label="Observado")
-for n in ["Sem vacinação", "Reativação x1,3 a partir de 2020", "Reativação x1,6 a partir de 2020"]:
+for n in [N_SEM, N_R1, N_R2]:
     ax[0].plot(anos_obs, (res[n][:n_obs] * P).sum(1), label=n)
 ax[0].axvline(2019.5, color="gray", ls="--")
 ax[0].set_title("Cenários de reativação (2009-2025)"); ax[0].set_xlabel("Ano")
